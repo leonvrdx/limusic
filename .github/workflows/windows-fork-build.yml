@@ -1,0 +1,262 @@
+name: Windows fork build (manual)
+
+# Personal-fork workflow: builds, tests and packages the pt-BR DeepSeek translation fork on Windows.
+# MANUAL ONLY — no push, tag, release, pull_request or schedule trigger.
+# It does NOT use upstream signing secrets, generates no .sig, creates no release and never touches
+# latest.json or release assets. The Tauri config override turns updater artifacts off for this
+# build only; the app's own official-updater switch stays disabled in the frontend.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-fork-build-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  # Same pinned libmpv dev package as .github/workflows/windows-release.yml (shinchiro build
+  # repacked in upstream's deps release; x86_64 baseline, not -v3-).
+  MPV_DEV_URL: https://github.com/SimoHypers/limusic/releases/download/deps/libmpv-2-x86_64-20260610-git-304426c.7z
+  MPV_DEV_SHA256: af708edcdf6ed12ac7b2bb31b4cbeba0bf7d4eef345a715ef5de782c0ddd6671
+  MPV_DIR: ${{ github.workspace }}\.libmpv
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout branch
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      # Same non-fatal snapshot of the community player-cipher registries as windows-release.yml:
+      # only covers a first run on a network that blocks raw.githubusercontent.com; runtime
+      # refresh still happens as usual.
+      - name: Bake in the player-cipher registry
+        shell: bash
+        run: |
+          FARADAY=https://raw.githubusercontent.com/MetrolistGroup/faraday/master/registry/player_configs.json
+          ZEMER=https://raw.githubusercontent.com/ZemerTeam/zemer-cipher/master/library/src/main/assets/player_configs.json
+          tmp="$(mktemp)"
+          for url in "$FARADAY" "$ZEMER"; do
+            if curl -fsSL --max-time 30 "$url" -o "$tmp" \
+               && jq -e '(.players | objects | length) > 0' "$tmp" >/dev/null 2>&1; then
+              cp "$tmp" src-tauri/cipher_configs.json
+              echo "bundled $(jq '.players | length' "$tmp") player configs from $url"
+              exit 0
+            fi
+            echo "::warning::player-cipher registry unusable: $url"
+          done
+          echo "::warning::no player-cipher registry reachable — shipping the empty table; clients will fetch it at runtime"
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: 10
+
+      - name: Setup Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: ui/pnpm-lock.yaml
+
+      - name: Frontend deps
+        working-directory: ui
+        run: pnpm install --frozen-lockfile
+
+      - name: Frontend check (svelte-check)
+        working-directory: ui
+        run: pnpm check
+
+      - name: Frontend self-checks
+        working-directory: ui
+        run: pnpm test
+
+      - name: Frontend build
+        working-directory: ui
+        run: pnpm build
+
+      - name: Rust (MSVC)
+        shell: bash
+        run: |
+          rustup default stable-msvc
+          rustup component add rustfmt
+
+      - name: Rust formatting check
+        shell: bash
+        run: cargo fmt --all -- --check
+
+      # RUSTFLAGS must be set before Swatinem/rust-cache: the action hashes it into the cache key,
+      # and cargo hashes it into every unit fingerprint. Keeping the Tauri CLI's release-link flags
+      # in one place avoids cache churn. rust-lld is a soft fallback to MSVC link.exe.
+      - name: Resolve RUSTFLAGS (linker + libmpv link path)
+        shell: bash
+        run: |
+          set -euo pipefail
+          FLAGS="-L native=${{ github.workspace }}\.libmpv"
+          SYSROOT="$(rustc --print sysroot | tr '\\' '/')"
+          RUST_LLD="$SYSROOT/lib/rustlib/x86_64-pc-windows-msvc/bin/rust-lld.exe"
+          if [ -f "$RUST_LLD" ]; then
+            FLAGS="$FLAGS -C linker-flavor=lld-link -C linker=$RUST_LLD"
+            echo "linking with rust-lld ($RUST_LLD)"
+          else
+            echo "::warning::rust-lld not found at $RUST_LLD, falling back to MSVC link.exe"
+          fi
+          echo "RUSTFLAGS=$FLAGS" >> "$GITHUB_ENV"
+          echo "RUSTFLAGS=$FLAGS"
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          workspaces: . -> target
+
+      - name: Tauri CLI
+        shell: bash
+        run: npm install -g "@tauri-apps/cli@2.11.5"
+
+      # Same libmpv import-library recipe as windows-release.yml / docs/BUILD-PLATFORMS.md:
+      # download pinned dev package, verify SHA-256, dump exports from libmpv-2.dll, build MSVC
+      # mpv.lib, verify only Windows DLLs are imported, and copy libmpv-2.dll beside the app.
+      - name: Build the libmpv import library
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path "$env:MPV_DIR" | Out-Null
+          curl.exe -fsSL -o "$env:MPV_DIR\mpv-dev.7z" "$env:MPV_DEV_URL"
+          if ((Get-FileHash "$env:MPV_DIR\mpv-dev.7z" -Algorithm SHA256).Hash -ne $env:MPV_DEV_SHA256) { throw "mpv-dev.7z does not match MPV_DEV_SHA256" }
+          7z x "$env:MPV_DIR\mpv-dev.7z" -o"$env:MPV_DIR" -y | Out-Null
+          if (-not (Test-Path "$env:MPV_DIR\libmpv-2.dll")) { throw "libmpv-2.dll not found in the dev package — did MPV_DEV_URL change shape?" }
+
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products * -property installationPath
+          Import-Module "$vs\Common7\Tools\Microsoft.VisualStudio.DevShell.dll"
+          Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
+
+          Set-Location "$env:MPV_DIR"
+          $names = & dumpbin /exports libmpv-2.dll |
+            Select-String -Pattern '^\s+\d+\s+[0-9A-Fa-f]+\s+[0-9A-Fa-f]+\s+(\w+)' |
+            ForEach-Object { $_.Matches[0].Groups[1].Value }
+          if ($names.Count -lt 50) { throw "parsed only $($names.Count) exports from libmpv-2.dll — dumpbin output format changed?" }
+          @("EXPORTS") + ($names | ForEach-Object { "    $_" }) | Set-Content -Path mpv.def -Encoding ascii
+          & lib /def:mpv.def /name:libmpv-2.dll /out:mpv.lib /machine:x64
+          if (-not (Test-Path "$env:MPV_DIR\mpv.lib")) { throw "lib.exe did not produce mpv.lib" }
+
+          $system = @('ADVAPI32.dll', 'AVICAP32.dll', 'AVRT.dll', 'bcrypt.dll', 'bcryptprimitives.dll',
+            'CFGMGR32.dll', 'CRYPT32.dll', 'd2d1.dll', 'dwmapi.dll', 'DWrite.dll', 'GDI32.dll', 'IMM32.dll',
+            'IPHLPAPI.DLL', 'KERNEL32.dll', 'Normaliz.dll', 'ntdll.dll', 'ole32.dll', 'OLEAUT32.dll',
+            'OPENGL32.dll', 'Secur32.dll', 'SETUPAPI.dll', 'SHCORE.dll', 'SHELL32.dll', 'SHLWAPI.dll',
+            'USER32.dll', 'UxTheme.dll', 'VERSION.dll', 'WINMM.dll', 'WLDAP32.dll', 'WS2_32.dll')
+          $imports = & dumpbin /dependents libmpv-2.dll |
+            Select-String -Pattern '^\s+(\S+\.dll)\s*$' |
+            ForEach-Object { $_.Matches[0].Groups[1].Value }
+          if ($imports.Count -lt 10) { throw "parsed only $($imports.Count) imports from libmpv-2.dll, dumpbin output format changed?" }
+          $foreign = $imports | Where-Object { $_ -notlike 'api-ms-win-*' -and $system -notcontains $_ }
+          if ($foreign) { throw "libmpv-2.dll imports DLLs that are not part of Windows: $($foreign -join ', ')" }
+          Write-Host "libmpv-2.dll imports $($imports.Count) DLLs, all part of Windows"
+          Write-Host "mpv.lib built from $($names.Count) exports"
+
+          Copy-Item "$env:MPV_DIR\libmpv-2.dll" "$env:GITHUB_WORKSPACE\src-tauri\libmpv-2.dll" -Force
+
+      # Same karaoke VC++ runtime resources as windows-release.yml (gitignored, bundled next to the
+      # app only for karaoke's ONNX runtime; minimum 14.44).
+      - name: VC++ runtime (bundled)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products * -property installationPath
+          if (-not $vs) { throw "Visual Studio not found" }
+          $msvc = Join-Path $vs "VC\Redist\MSVC"
+          $defaultTxt = Join-Path $vs "VC\Auxiliary\Build\Microsoft.VCRedistVersion.default.txt"
+          if (Test-Path $defaultTxt) {
+              $redistVersion = (Get-Content -Raw $defaultTxt).Trim()
+          } else {
+              $redistVersion = (Get-ChildItem -Path $msvc -Directory | Where-Object { $_.Name -match '^\d+\.\d+\.\d+' } | Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1).Name
+              if (-not $redistVersion) { throw "no MSVC redist version found in $msvc" }
+          }
+          $x64Folder = Join-Path $msvc "$redistVersion\x64"
+          $crt = Get-ChildItem -Directory -Path $x64Folder -Filter 'Microsoft.VC*.CRT' | Sort-Object Name -Descending | Select-Object -First 1
+          if (-not $crt) {
+              $found = (Get-ChildItem -Directory -Path $x64Folder -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name) -join ', '
+              throw "no CRT folder matching Microsoft.VC*.CRT found in $x64Folder (folders found: $found)"
+          }
+          $crtDir = $crt.FullName
+
+          New-Item -ItemType Directory -Force -Path "$env:GITHUB_WORKSPACE\src-tauri\vcruntime" | Out-Null
+          foreach ($dll in @('vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll', 'msvcp140_1.dll')) {
+              $src = Join-Path $crtDir $dll
+              if (-not (Test-Path $src)) { throw "missing $dll in $crtDir" }
+              Copy-Item $src -Destination "$env:GITHUB_WORKSPACE\src-tauri\vcruntime\$dll" -Force
+          }
+          foreach ($dll in @('vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll', 'msvcp140_1.dll')) {
+              $dest = Join-Path "$env:GITHUB_WORKSPACE\src-tauri\vcruntime" $dll
+              if (-not (Test-Path $dest)) { throw "missing $dll in destination" }
+              $item = Get-Item $dest
+              $vi = $item.VersionInfo
+              $major = $vi.FileMajorPart
+              $minor = $vi.FileMinorPart
+              if (-not ($major -gt 14 -or ($major -eq 14 -and $minor -ge 44))) {
+                  throw "$dll version $major.$minor is older than 14.44"
+              }
+              Write-Host "$dll version $major.$minor size $($item.Length)"
+          }
+
+      - name: Rust translation tests
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $env:PATH = "$env:MPV_DIR;$env:PATH"
+          $global:LASTEXITCODE = 0
+          cargo test -p limusic-app --lib lyric_translation
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test -p limusic-app --lib backup
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      # Same Windows Rust gate as .github/workflows/checks.yml's windows job: the whole
+      # limusic-app lib test binary (includes backup, commands, db, lyrics, karaoke, etc.).
+      - name: Rust tests (limusic-app lib)
+        shell: pwsh
+        run: |
+          $env:PATH = "$env:MPV_DIR;$env:PATH"
+          cargo test -p limusic-app --lib
+
+      - name: Build NSIS installer (no updater artifacts)
+        shell: bash
+        run: |
+          set -euo pipefail
+          # beforeBuildCommand is emptied because ui/build was just produced above. The config
+          # override disables updater artifacts (.sig) for this fork build; no signing key exists.
+          tauri build --bundles nsis --config '{"build":{"beforeBuildCommand":""},"bundle":{"createUpdaterArtifacts":false}}'
+
+      - name: Import table check
+        shell: pwsh
+        run: ./scripts/check-windows-imports.ps1 -Exe target/release/limusic-app.exe
+
+      - name: Collect NSIS installer and SHA-256
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $exes = @(Get-ChildItem -Path "target/release/bundle/nsis" -Filter "*-setup.exe" -File -ErrorAction SilentlyContinue)
+          if ($exes.Count -ne 1) { throw "expected exactly one NSIS *-setup.exe, found $($exes.Count)" }
+          $sig = @(Get-ChildItem -Path "target/release/bundle/nsis" -Filter "*.sig" -File -ErrorAction SilentlyContinue)
+          if ($sig.Count -ne 0) { throw "unexpected updater signature artifact(s): $($sig.Name -join ', ')" }
+          New-Item -ItemType Directory -Force -Path "dist-fork" | Out-Null
+          Copy-Item $exes[0].FullName "dist-fork\$($exes[0].Name)" -Force
+          $hash = (Get-FileHash "dist-fork\$($exes[0].Name)" -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $($exes[0].Name)" | Set-Content -Path "dist-fork\$($exes[0].Name).sha256" -Encoding ascii
+          Write-Host "installer: $($exes[0].Name)"
+          Write-Host "size: $($exes[0].Length) bytes"
+          Write-Host "sha256: $hash"
+
+      - name: Upload NSIS installer artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: limusic-fork-windows-nsis-${{ github.run_number }}
+          path: dist-fork/*
+          if-no-files-found: error
+          retention-days: 14
