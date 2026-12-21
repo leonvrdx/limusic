@@ -1021,9 +1021,10 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         drop(listener);
         let url = format!("http://{addr}/chat/completions");
-        let err = translate_with(&url, "sk-test-not-real", &test_request(), Duration::from_secs(10))
-            .await
-            .unwrap_err();
+        let err =
+            translate_with(&url, "sk-test-not-real", &test_request(), Duration::from_secs(10))
+                .await
+                .unwrap_err();
         assert!(err.contains("conectar"), "{err}");
         assert!(!err.contains("sk-test-not-real"));
     }
