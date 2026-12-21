@@ -17,7 +17,9 @@ export const WEB_PREF_KEYS = [
 	'track_columns', // components/TrackColumns.svelte
 	'lyrics_size', // components/LyricsView.svelte
 	'lyrics_romanized', // components/LyricsView.svelte
-	'lyrics_translated', // components/LyricsView.svelte
+	// Personal fork: kept only so older backups still round-trip it; the app no longer reads or
+	// writes this preference (translation is per song, starts off and needs an explicit click).
+	'lyrics_translated', // ignored by the fork's LyricsView
 	'playlist_sort', // routes/playlist/[id]/+page.svelte
 	'new_playlist_where', // components/NewPlaylistDialog.svelte
 	'playlist_suggestions_hidden', // components/PlaylistSuggestions.svelte

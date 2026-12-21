@@ -1755,6 +1755,72 @@ export interface LyricsProvider {
 /** Every provider in the user's order (setting `lyrics_providers`: ids, `-id` switched off). */
 export const lyricsProviders = () => invoke<LyricsProvider[]>('lyrics_providers');
 
+// --- Personal fork: DeepSeek pt-BR lyric translation ------------------------------------------
+export type LyricTranslationOrigin = 'ai' | 'source';
+export interface LyricTranslationLine {
+	text: string;
+	agent?: string;
+	/** The lyrics source's own translation; only used as the fallback when no key is configured. */
+	translation?: string;
+}
+export interface LyricTranslationItem {
+	i: number;
+	text: string;
+}
+export interface LyricTranslationResult {
+	origin: LyricTranslationOrigin;
+	fingerprint: string;
+	translations: LyricTranslationItem[];
+}
+export interface LyricTranslationDisplay {
+	video_id: string;
+	fingerprint: string;
+	origin: LyricTranslationOrigin;
+	translations: LyricTranslationItem[];
+	visible: boolean;
+}
+/** Only the configured/not-configured flag; the key itself never comes back to the UI. */
+export const deepseekKeyStatus = () => invoke<boolean>('deepseek_key_status');
+export const setDeepseekApiKey = (key: string) => invoke<void>('set_deepseek_api_key', { key });
+export const clearDeepseekApiKey = () => invoke<void>('clear_deepseek_api_key');
+/** Sends the lyric to DeepSeek (or answers from its cache / the source fallback). Call this only
+ *  from the explicit click on the lyrics footer's translate button. */
+export const translateLyrics = (args: {
+	videoId: string;
+	title: string;
+	artists: string;
+	album?: string;
+	lines: LyricTranslationLine[];
+}) =>
+	invoke<LyricTranslationResult>('translate_lyrics', {
+		videoId: args.videoId,
+		title: args.title,
+		artists: args.artists,
+		album: args.album ?? null,
+		lines: args.lines
+	});
+export const showLyricTranslation = (args: {
+	videoId: string;
+	fingerprint: string;
+	origin: LyricTranslationOrigin;
+	translations: LyricTranslationItem[];
+}) =>
+	invoke<void>('show_lyric_translation', {
+		videoId: args.videoId,
+		fingerprint: args.fingerprint,
+		origin: args.origin,
+		translations: args.translations
+	});
+export const hideLyricTranslation = (videoId: string, fingerprint: string) =>
+	invoke<void>('hide_lyric_translation', { videoId, fingerprint });
+export const resetLyricTranslationDisplay = () => invoke<void>('reset_lyric_translation_display');
+/** Mini player mirror: what the main lyrics view is showing for these exact lines, if anything. */
+export const activeLyricTranslation = (videoId: string, lines: LyricTranslationLine[]) =>
+	invoke<LyricTranslationDisplay | null>('active_lyric_translation', { videoId, lines });
+export const onLyricTranslation = (
+	cb: (d: LyricTranslationDisplay | null) => void
+): Promise<UnlistenFn> => listen<LyricTranslationDisplay | null>('lyric-translation', (e) => cb(e.payload));
+
 // --- Window ------------------------------------------------------------------------------------
 /** Theater mode's fullscreen. Not `getCurrentWindow().setFullscreen` (#139): Windows needs the
  *  maximized state undone first and the frame recalculated after, in that order, on the main

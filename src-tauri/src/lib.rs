@@ -28,6 +28,7 @@ mod limusic;
 mod listenbrainz;
 mod listentogether;
 mod local;
+mod lyric_translation;
 mod lyrics;
 mod matugen;
 mod media;
@@ -1800,6 +1801,14 @@ pub fn run() {
             commands::lyrics_editor_source,
             commands::lyrics_word_readings,
             commands::lyrics_romanize,
+            commands::deepseek_key_status,
+            commands::set_deepseek_api_key,
+            commands::clear_deepseek_api_key,
+            commands::translate_lyrics,
+            commands::show_lyric_translation,
+            commands::hide_lyric_translation,
+            commands::reset_lyric_translation_display,
+            commands::active_lyric_translation,
             commands::limusic_providers,
             commands::limusic_status,
             commands::limusic_sign_in,

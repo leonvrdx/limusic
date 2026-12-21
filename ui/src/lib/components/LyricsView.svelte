@@ -1,11 +1,15 @@
 <script module lang="ts">
-	// Romanization (#202) and translations (#329) are one switch each: on stays on across every song
-	// until it is turned off. Shared by every lyrics view and the lyric editor's hint (#676), and the
-	// `storage` event carries a change over to the mini player window. Translations start on, the
-	// way they always showed.
-	const KEYS = { romanized: 'lyrics_romanized', translated: 'lyrics_translated' } as const;
+	// Romanization (#202) is one switch: on stays on across every song until it is turned off.
+	// Shared by every lyrics view and the lyric editor's hint (#676), and the `storage` event carries
+	// a change over to the mini player window.
+	//
+	// Personal fork: lyric translation is no longer a sticky preference. It is off for every new
+	// song and only an explicit click on the footer button turns it on, per song, through
+	// `$lib/lyrictranslation.svelte` (DeepSeek pt-BR with a local cache). `lyrics_translated` from
+	// older builds is deliberately no longer read or written.
+	const KEYS = { romanized: 'lyrics_romanized' } as const;
 	type Pref = keyof typeof KEYS;
-	const DEFAULTS: Record<Pref, boolean> = { romanized: false, translated: true };
+	const DEFAULTS: Record<Pref, boolean> = { romanized: false };
 	const SIZE_KEY = 'lyrics_size';
 	const SIZES = [0.85, 1, 1.15, 1.3, 1.5];
 
@@ -40,7 +44,7 @@
 		}
 	}
 
-	export const prefs = $state({ romanized: load('romanized'), translated: load('translated') });
+	export const prefs = $state({ romanized: load('romanized') });
 	window.addEventListener('storage', (e) => {
 		for (const pref of Object.keys(KEYS) as Pref[]) if (e.key === KEYS[pref]) prefs[pref] = load(pref);
 		if (e.key === SIZE_KEY) size.value = loadSize();
@@ -81,6 +85,15 @@
 	import { groups, turns, voices } from '$lib/lyricvoices';
 	import { durationSecs, lyricsFor, setNowLyrics } from '$lib/nowlyrics.svelte';
 	import { SCROLL_EASE, glowing, letters, scrollMs, sweep as sweepStyle } from '$lib/lyricmotion';
+	import {
+		lyricTranslation,
+		lyricTranslationMirror,
+		lyricsKey,
+		prepareTranslation,
+		refreshTranslationMirror,
+		resetAfterLyricsChange,
+		toggleLyricTranslation
+	} from '$lib/lyrictranslation.svelte';
 
 	// `expanded` only sizes the type and centres the column. The owner of the extra room (the side
 	// panel, or the now-playing view) decides how much there is. Toggling it must not remount this
@@ -104,8 +117,9 @@
 
 	const canRomanize = $derived(!!lyrics?.lines.some((l) => l.romanized));
 	const showRomanized = $derived(canRomanize && prefs.romanized);
-	const canTranslate = $derived(!!lyrics?.lines.some((l) => l.translation));
-	const showTranslation = $derived(canTranslate && prefs.translated);
+	/** The button exists whenever there is at least one non-empty line, whether or not the source
+	 *  supplied any translation of its own. */
+	const canTranslate = $derived(!!lyrics?.lines.some((l) => l.text.trim() !== ''));
 	/** Where each line sits and which of its words are background vocals. Null for a lyric with
 	 *  neither (most of them): its lines are drawn by the same markup as before, with nothing
 	 *  added. Worked out once per lyric, never per frame. */
@@ -149,12 +163,87 @@
 		};
 	});
 
+	const currentVideoId = $derived(playback.now?.videoId ?? '');
+	/** Exact lyric version this view is drawing (text + singer per line). */
+	const trKey = $derived(lyricsKey(lyrics));
+	/** Translation map currently shown (line index -> text), or null when translation is off.
+	 *  The main views read the per-song state; the mini player only mirrors what the main view
+	 *  chose, through the backend's in-memory display, and never calls the API itself. */
+	const activeTranslations = $derived.by((): Record<number, string> | null => {
+		if (preview || !lyrics) return null;
+		if (compact) {
+			return lyricTranslationMirror.videoId === currentVideoId &&
+				lyricTranslationMirror.lyricsKey === trKey
+				? lyricTranslationMirror.translations
+				: null;
+		}
+		return lyricTranslation.videoId === currentVideoId &&
+			lyricTranslation.lyricsKey === trKey &&
+			lyricTranslation.status === 'on'
+			? lyricTranslation.translations
+			: null;
+	});
+	const translationShown = $derived(activeTranslations !== null);
+	const translationLoading = $derived(
+		!preview &&
+			!compact &&
+			lyricTranslation.videoId === currentVideoId &&
+			lyricTranslation.lyricsKey === trKey &&
+			lyricTranslation.status === 'loading'
+	);
+	const translationOn = $derived(
+		!preview &&
+			!compact &&
+			lyricTranslation.videoId === currentVideoId &&
+			lyricTranslation.lyricsKey === trKey &&
+			lyricTranslation.status === 'on'
+	);
+	const translationError = $derived(
+		!preview &&
+			!compact &&
+			lyricTranslation.videoId === currentVideoId &&
+			lyricTranslation.lyricsKey === trKey &&
+			lyricTranslation.status === 'error'
+			? lyricTranslation.error
+			: ''
+	);
+
+	// Translation state follows the loaded lyric of the current song in the main views. No API
+	// call happens here: only `prepareTranslation` resets/attaches state to the exact lyric version.
+	$effect(() => {
+		if (preview || compact) return;
+		if (!lyrics || !currentVideoId) return;
+		if (lyricTranslation.videoId === currentVideoId && lyricTranslation.lyricsKey === trKey) return;
+		prepareTranslation(currentVideoId, trKey);
+	});
+
+	// The mini player has no footer and no translation button: it mirrors the main window's
+	// choice for the same song and exact lyric lines, re-reading it on every backend event.
+	$effect(() => {
+		if (!compact) return;
+		const id = currentVideoId;
+		const key = trKey;
+		const loaded = lyrics;
+		let alive = true;
+		const sync = () => {
+			if (alive) refreshTranslationMirror(id, key, loaded);
+		};
+		sync();
+		const un = api.onLyricTranslation(sync);
+		return () => {
+			alive = false;
+			un.then((u) => u()).catch(() => {});
+		};
+	});
+
 	function onPicked(l: api.Lyrics | null, videoId: string) {
 		if (requested !== videoId) return; // the song moved on while it was being fetched
 		lyrics = l;
 		missing = !l || l.instrumental;
 		hasScrolled = false;
 		setNowLyrics(videoId, l);
+		// A different lyric version (or source) invalidates any shown translation for this song.
+		resetAfterLyricsChange(videoId);
 	}
 
 	// videoId of the fetch whose result is (or will be) shown — guards stale responses.
@@ -255,9 +344,9 @@
 
 	$effect(() => {
 		const i = scrollIndex;
-		// Re-place after the layout width/font changes or the romanized lines come and go, and
-		// jump rather than glide across it. (Also fires on the first run.)
-		const layout = `${expanded} ${showRomanized} ${size.value}`;
+		// Re-place after the layout width/font changes or the romanized/translated lines come and go,
+		// and jump rather than glide across it. (Also fires on the first run.)
+		const layout = `${expanded} ${showRomanized} ${translationShown} ${size.value}`;
 		if (layout !== wasLayout) {
 			wasLayout = layout;
 			hasScrolled = false;
@@ -567,6 +656,7 @@
 				{@const romWords =
 					showRomanized && line.romanized ? getLineWords(line, i, line.romanized) : []}
 				{@const v = voice?.[i]}
+				{@const translated = activeTranslations?.[i]}
 				<!-- Dimming is `opacity` on the line, never a translucent text colour. A colour with
 				     alpha is composited glyph by glyph, so wherever two glyphs overlap the coverage
 				     adds up and the overlap comes out brighter than the rest of the line: very
@@ -640,14 +730,15 @@
 						</span>
 					{/if}
 
-					{#if showTranslation && line.translation}
-						<!-- `rem` times the size, never `em`: inside the line an `em` follows the line's own
+					{#if translated}
+						<!-- Translation sits under the original line only; it never takes the word sweep.
+						     `rem` times the size, never `em`: inside the line an `em` follows the line's own
 						     size, so theater's translations came out twice their old 14px at 100%. -->
 						<p
 							class="mt-1 text-sm font-normal italic tracking-wide opacity-80 transition-opacity"
 							style="font-size:{0.875 * size.value}rem"
 						>
-							{line.translation}
+							{translated}
 						</p>
 					{/if}
 				</button>
@@ -662,15 +753,16 @@
 					: 'text-[0.9375em]'}"
 		>
 			{#each lyrics.lines as line, i (i)}
+				{@const translated = activeTranslations?.[i]}
 				{#if line.text}
 					<div>
 						<p>{line.text}</p>
 						{#if showRomanized && line.romanized}
 							<p class="text-[0.85em] text-muted-foreground">{line.romanized}</p>
 						{/if}
-						{#if showTranslation && line.translation}
+						{#if translated}
 							<p class="text-xs italic text-muted-foreground" style="font-size:{0.75 * size.value}rem">
-								{line.translation}
+								{translated}
 							</p>
 						{/if}
 					</div>
@@ -696,90 +788,115 @@
 	{/if}
 </div>
 {#if track && !loading && !compact && !preview}
-	<div class="mt-3 flex items-center gap-1 border-t border-border/60 px-4 pt-2 pb-1.5 text-xs text-muted-foreground">
-		<!-- The source is the switch (#23): a popover with every provider's answer for this song. -->
-		<div class="flex min-w-0 flex-1">
-			<LyricsSourcePicker {lyrics} {track} bind:open={pickerOpen} onchange={onPicked} />
-		</div>
-		<!-- Each only on lyrics that have something for it, so neither sits there dead. The mini
-		     player has no footer and follows whatever was chosen here. -->
-		{#if canTranslate}
-			{@render prefToggle(
-				'translated',
-				showTranslation,
-				TranslateIcon,
-				t('lyrics.translation'),
-				t('lyrics.translation_hint')
-			)}
+	<div class="mt-3 border-t border-border/60 px-4 pt-2 pb-1.5 text-xs text-muted-foreground">
+		{#if translationError}
+			<p role="alert" class="mb-1.5 break-words text-xs leading-snug text-destructive">
+				{translationError}
+			</p>
 		{/if}
-		{#if canRomanize}
-			{@render prefToggle(
-				'romanized',
-				showRomanized,
-				CharacterPhoneticIcon,
-				t('lyrics.romanize'),
-				t('lyrics.romanize_hint')
-			)}
-		{/if}
-		<!-- Karaoke's switch lives here, not in the player bar (KaraokeButton.svelte). It works on
-		     this desktop's player, so it goes while the bar controls a linked device. -->
-		{#if !link.remote}<KaraokeButton />{/if}
-		<!-- One icon, because the footer is full (the side panel is 320px). The popover holds the
-		     `− 115% +` stepper; the ends go dead rather than wrapping. -->
-		{#if canResize}
-			<Popover.Root>
-				<Popover.Trigger
-					class="flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full px-2 py-0.5 transition-colors hover:bg-foreground/10 hover:text-foreground data-[state=open]:bg-foreground/10 data-[state=open]:text-foreground {sizeChanged
+		<div class="flex items-center gap-1">
+			<!-- The source is the switch (#23): a popover with every provider's answer for this song. -->
+			<div class="flex min-w-0 flex-1">
+				<LyricsSourcePicker {lyrics} {track} bind:open={pickerOpen} onchange={onPicked} />
+			</div>
+			<!-- Personal fork: translation is per song, off by default, and this click is the only
+			     thing that may call DeepSeek. States: off, loading (disabled), on, error.
+			     The mini player has no footer and mirrors whatever was chosen here. -->
+			{#if canTranslate}
+				<button
+					onclick={() => lyrics && void toggleLyricTranslation(track, lyrics)}
+					disabled={translationLoading}
+					aria-pressed={translationOn}
+					aria-busy={translationLoading}
+					class="flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full px-2 py-0.5 transition-colors hover:bg-foreground/10 disabled:cursor-wait disabled:opacity-70 {translationOn
 						? 'text-primary'
-						: ''}"
-					title={t('lyrics.text_size_hint')}
-					aria-label={t('lyrics.text_size')}
+						: translationError
+							? 'text-destructive'
+							: 'hover:text-foreground'}"
+					title={translationOn ? t('lyrics.translation_on_hint') : t('lyrics.translate_hint')}
 				>
-					<HugeiconsIcon icon={TextFontIcon} class="h-3.5 w-3.5" />
-				</Popover.Trigger>
-				<Popover.Content side="top" align="end" sideOffset={8} class="w-auto gap-0 p-0">
-					<div class="flex items-center gap-3 px-4 py-3">
-						<HugeiconsIcon icon={TextFontIcon} class="h-4 w-4 shrink-0 text-muted-foreground" />
-						<div class="min-w-0 flex-1">
-							<p class="text-sm font-medium">{t('lyrics.text_size')}</p>
-							<p class="text-xs leading-snug text-muted-foreground">
-								{t('lyrics.text_size_hint')}
-							</p>
+					<HugeiconsIcon
+						icon={TranslateIcon}
+						class="h-3.5 w-3.5 {translationLoading ? 'animate-spin' : ''}"
+					/>
+					{translationLoading
+						? t('lyrics.translating')
+						: translationOn
+							? t('lyrics.translation_on')
+							: translationError
+								? t('lyrics.translate_retry')
+								: t('lyrics.translate')}
+				</button>
+			{/if}
+			{#if canRomanize}
+				{@render prefToggle(
+					'romanized',
+					showRomanized,
+					CharacterPhoneticIcon,
+					t('lyrics.romanize'),
+					t('lyrics.romanize_hint')
+				)}
+			{/if}
+			<!-- Karaoke's switch lives here, not in the player bar (KaraokeButton.svelte). It works on
+			     this desktop's player, so it goes while the bar controls a linked device. -->
+			{#if !link.remote}<KaraokeButton />{/if}
+			<!-- One icon, because the footer is full (the side panel is 320px). The popover holds the
+			     `− 115% +` stepper; the ends go dead rather than wrapping. -->
+			{#if canResize}
+				<Popover.Root>
+					<Popover.Trigger
+						class="flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full px-2 py-0.5 transition-colors hover:bg-foreground/10 hover:text-foreground data-[state=open]:bg-foreground/10 data-[state=open]:text-foreground {sizeChanged
+							? 'text-primary'
+							: ''}"
+						title={t('lyrics.text_size_hint')}
+						aria-label={t('lyrics.text_size')}
+					>
+						<HugeiconsIcon icon={TextFontIcon} class="h-3.5 w-3.5" />
+					</Popover.Trigger>
+					<Popover.Content side="top" align="end" sideOffset={8} class="w-auto gap-0 p-0">
+						<div class="flex items-center gap-3 px-4 py-3">
+							<HugeiconsIcon icon={TextFontIcon} class="h-4 w-4 shrink-0 text-muted-foreground" />
+							<div class="min-w-0 flex-1">
+								<p class="text-sm font-medium">{t('lyrics.text_size')}</p>
+								<p class="text-xs leading-snug text-muted-foreground">
+									{t('lyrics.text_size_hint')}
+								</p>
+							</div>
+							<div class="flex shrink-0 items-center rounded-full border bg-muted/40">
+								<button
+									class="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-foreground/10 hover:text-foreground disabled:pointer-events-none disabled:opacity-40"
+									disabled={size.value === SIZES[0]}
+									aria-label={t('lyrics.text_size_smaller')}
+									title={t('lyrics.text_size_smaller')}
+									onclick={() => nudgeSize(-1)}
+								>
+									<HugeiconsIcon icon={MinusSignIcon} class="h-3.5 w-3.5" />
+								</button>
+								<span
+									class="w-14 text-center text-xs font-medium tabular-nums {sizeChanged
+										? 'text-primary'
+										: ''}"
+									aria-live="polite"
+								>
+									{sizeLabel}
+								</span>
+								<button
+									class="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-foreground/10 hover:text-foreground disabled:pointer-events-none disabled:opacity-40"
+									disabled={size.value === SIZES[SIZES.length - 1]}
+									aria-label={t('lyrics.text_size_larger')}
+									title={t('lyrics.text_size_larger')}
+									onclick={() => nudgeSize(1)}
+								>
+									<HugeiconsIcon icon={PlusSignIcon} class="h-3.5 w-3.5" />
+								</button>
+							</div>
 						</div>
-						<div class="flex shrink-0 items-center rounded-full border bg-muted/40">
-							<button
-								class="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-foreground/10 hover:text-foreground disabled:pointer-events-none disabled:opacity-40"
-								disabled={size.value === SIZES[0]}
-								aria-label={t('lyrics.text_size_smaller')}
-								title={t('lyrics.text_size_smaller')}
-								onclick={() => nudgeSize(-1)}
-							>
-								<HugeiconsIcon icon={MinusSignIcon} class="h-3.5 w-3.5" />
-							</button>
-							<span
-								class="w-14 text-center text-xs font-medium tabular-nums {sizeChanged
-									? 'text-primary'
-									: ''}"
-								aria-live="polite"
-							>
-								{sizeLabel}
-							</span>
-							<button
-								class="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-foreground/10 hover:text-foreground disabled:pointer-events-none disabled:opacity-40"
-								disabled={size.value === SIZES[SIZES.length - 1]}
-								aria-label={t('lyrics.text_size_larger')}
-								title={t('lyrics.text_size_larger')}
-								onclick={() => nudgeSize(1)}
-							>
-								<HugeiconsIcon icon={PlusSignIcon} class="h-3.5 w-3.5" />
-							</button>
-						</div>
-					</div>
-				</Popover.Content>
-			</Popover.Root>
-		{/if}
-		<!-- Only on the user's own Limusic lyric, so most songs never show it. -->
-		<LyricsFileButton {lyrics} {track} />
+					</Popover.Content>
+				</Popover.Root>
+			{/if}
+			<!-- Only on the user's own Limusic lyric, so most songs never show it. -->
+			<LyricsFileButton {lyrics} {track} />
+		</div>
 	</div>
 {/if}
 

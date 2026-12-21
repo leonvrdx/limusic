@@ -4,7 +4,7 @@
 import { getSettings, nativeOffer, onNativeProgress, openExternal, tryNative, type NativeOffer } from './api';
 import { t } from './i18n.svelte';
 import { toast } from './player.svelte';
-import { updateState } from './updater.svelte';
+import { LOCAL_FORK_UPDATES_DISABLED, updateState } from './updater.svelte';
 
 /** Set once the banner was answered either way: it never comes back. */
 const ANSWERED = 'limusic:nativeOfferAnswered';
@@ -22,6 +22,9 @@ let asked: Promise<void> | null = null;
 /** Asks the channel once per run; the banner and Settings share the answer. A failure asks again
  *  next time. */
 export function loadNativeOffer(): Promise<void> {
+	// Personal fork: the "new Limusic" offer downloads and installs an upstream build through the
+	// updater, which would replace this fork. Disabled together with the official updater.
+	if (LOCAL_FORK_UPDATES_DISABLED) return Promise.resolve();
 	asked ??= nativeOffer()
 		.then((o) => void (nativeState.offer = o))
 		.catch((e) => {
@@ -34,6 +37,7 @@ export function loadNativeOffer(): Promise<void> {
 /** At startup, after the update check: the banner, until answered, where Try it does the whole
  *  job. Update banners switched off keep this one off too. */
 export async function offerNativeOnce() {
+	if (LOCAL_FORK_UPDATES_DISABLED) return; // personal fork: no upstream offer at startup
 	if (localStorage.getItem(ANSWERED)) return;
 	if ((await getSettings()).update_banner === 'false') return;
 	await loadNativeOffer();
@@ -54,6 +58,7 @@ export function nativeStatus(): string {
 
 /** Try it: on success this app quits (on Windows the native setup takes over). */
 export async function switchToNative() {
+	if (LOCAL_FORK_UPDATES_DISABLED) return; // personal fork: never install an upstream build
 	const offer = nativeState.offer;
 	if (!offer || nativeState.progress !== null || updateState.installing) return;
 	localStorage.setItem(ANSWERED, '1');

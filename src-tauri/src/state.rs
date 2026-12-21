@@ -5151,6 +5151,8 @@ impl AppState {
     /// audio bytes. Best-effort on the files — the current track may re-buffer. context/14.
     pub fn clear_caches(&self) {
         self.db.clear_stream_cache();
+        // Personal fork: cached AI translations are a cache too.
+        self.db.clear_lyric_translations();
         // The stored PoToken is a cache too, and "clear caches" is where someone goes when
         // playback has started behaving oddly. Dropping it costs one BotGuard bootstrap.
         self.db.delete_setting("potoken_session");

@@ -637,6 +637,8 @@ mod tests {
         db.set_setting("lastfm_session_key", "lastfm-secret");
         db.set_setting("proxy", "http://me:hunter2@proxy.local:8080");
         db.set_setting("potoken_session", "{\"token\":\"attested\"}");
+        // Personal fork: the DeepSeek key is a backend-only secret, never part of a backup.
+        db.set_setting("deepseek_api_key", "sk-deepseek-secret");
         db.in_transaction(|c| {
             c.execute("INSERT INTO listens(id, video_id, played_at, secs) VALUES(1, 'v1', 100, 30)", [])?;
             c.execute("INSERT INTO listen_songs(video_id, song_json) VALUES('v1', '{\"title\":\"One\"}')", [])?;
@@ -705,6 +707,8 @@ mod tests {
         assert!(!text.contains("SID=secret"), "the session cookie stays behind");
         assert!(!text.contains("lastfm_session_key"));
         assert!(!text.contains("potoken_session"), "an expiring attestation is not a setting");
+        assert!(!text.contains("deepseek_api_key"), "the DeepSeek key stays on this machine");
+        assert!(!text.contains("sk-deepseek-secret"), "the DeepSeek key stays on this machine");
         assert!(
             !text.contains("hunter2"),
             "a proxy address can hold a password, so it stays behind"
@@ -764,13 +768,22 @@ mod tests {
         let s = b.settings.as_mut().unwrap();
         s.values.insert("session_cookie".into(), "SID=smuggled".into());
         s.values.insert("queue_json".into(), "[1]".into());
+        s.values.insert("deepseek_api_key".into(), "sk-smuggled".into());
         b.connections.as_mut().unwrap().insert("session_cookie".into(), "SID=smuggled".into());
+        b.connections.as_mut().unwrap().insert("deepseek_api_key".into(), "sk-smuggled".into());
         b.credentials.as_mut().unwrap().values.insert("queue_json".into(), "[1]".into());
+        b.credentials
+            .as_mut()
+            .unwrap()
+            .values
+            .insert("deepseek_api_key".into(), "sk-smuggled".into());
         let target = db();
         restore(&target, &b, &["settings".to_owned(), "connections".to_owned()]).unwrap();
         assert_eq!(target.get_setting("session_cookie"), None, "no cookie past the warning");
+        assert_eq!(target.get_setting("deepseek_api_key"), None, "no API key past the warning");
         restore(&target, &b, &["credentials".to_owned()]).unwrap();
         assert_eq!(target.get_setting("queue_json"), None);
+        assert_eq!(target.get_setting("deepseek_api_key"), None);
     }
 
     /// Settings is an allow list: only what the app offers as a preference, never a credential, a
@@ -793,6 +806,7 @@ mod tests {
             assert!(!is_preference(key), "{key} stays on this machine");
         }
         assert!(!is_preference("some_key_a_later_release_adds"));
+        assert!(!is_preference("deepseek_api_key"), "the DeepSeek key is not a preference");
     }
 
     #[test]

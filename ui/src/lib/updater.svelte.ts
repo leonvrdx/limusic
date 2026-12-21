@@ -13,6 +13,13 @@ import { getVersion } from '@tauri-apps/api/app';
 
 const RELEASES_URL = 'https://github.com/SimoHypers/limusic/releases/latest';
 
+// Personal fork: the official updater points at upstream's GitHub Releases, so installing an
+// "update" would replace this fork and remove the DeepSeek translation feature. Updates are
+// disabled here without touching the plugin registration, signing config or the About screen:
+// every entry point below returns before any network request, download or install. Reverting
+// this fork means setting this flag back to false (and removing the fork features).
+export const LOCAL_FORK_UPDATES_DISABLED = true;
+
 /** How often the quiet check repeats while the app stays open. */
 export const QUIET_INTERVAL_MS = 6 * 60 * 60 * 1000;
 
@@ -29,6 +36,7 @@ export const updateState = $state({
 let pending: Update | null = null;
 
 async function look(): Promise<boolean> {
+	if (LOCAL_FORK_UPDATES_DISABLED) return false; // personal fork: no official update checks
 	let u: Update | null;
 	const beta = (await getSettings()).update_channel === 'beta';
 	const current = await getVersion();
@@ -112,6 +120,7 @@ export function availableMessage(a: { version: string; rollback: boolean }): str
  *  is running. With `update_banner` off the check is skipped entirely (no banner, no request),
  *  leaving Settings > About > Check for updates as the only way to find one. */
 export async function checkForUpdatesQuiet() {
+	if (LOCAL_FORK_UPDATES_DISABLED) return; // personal fork: nothing runs at startup or on a timer
 	try {
 		if (updateState.available) return; // one is already on screen; don't re-fetch behind it
 		if ((await getSettings()).update_banner === 'false') return;
@@ -125,12 +134,19 @@ export async function checkForUpdatesQuiet() {
 export async function recheckForUpdates() {
 	pending = null;
 	updateState.available = null;
+	if (LOCAL_FORK_UPDATES_DISABLED) return; // personal fork: channel switches never call GitHub
 	await checkForUpdatesQuiet();
 }
 
 /** From Settings: return the outcome so the modal can show it inline (a toast renders behind the
  *  dialog). `error` picks the Alert variant. */
 export async function checkForUpdatesInteractive(): Promise<{ message: string; error: boolean }> {
+	// Personal fork: never download, install or even check upstream releases. Say so inline.
+	if (LOCAL_FORK_UPDATES_DISABLED) {
+		pending = null;
+		updateState.available = null;
+		return { message: t('settings.about.updates_disabled_fork'), error: false };
+	}
 	updateState.checking = true;
 	try {
 		if (await look()) return { message: availableMessage(updateState.available!), error: false };
@@ -153,6 +169,7 @@ export function openDownloadPage() {
 
 /** Download + install the pending update, then relaunch into the new version. */
 export async function installUpdate() {
+	if (LOCAL_FORK_UPDATES_DISABLED) return; // personal fork: never install an upstream build
 	if (!pending) return;
 	updateState.installing = true;
 	try {

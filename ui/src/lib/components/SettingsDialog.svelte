@@ -53,6 +53,7 @@
 	import ScrobbleSettings from '$lib/components/ScrobbleSettings.svelte';
 	import DevicesSettings from '$lib/components/DevicesSettings.svelte';
 	import {
+		LOCAL_FORK_UPDATES_DISABLED,
 		updateState,
 		availableMessage,
 		checkForUpdatesInteractive,
@@ -74,6 +75,7 @@
 	import LyricsDraftsDialog from '$lib/components/LyricsDraftsDialog.svelte';
 	import { listDrafts } from '$lib/lyricsedit';
 	import EnhancedLyricsSettings from '$lib/components/EnhancedLyricsSettings.svelte';
+	import DeepSeekTranslationSettings from '$lib/components/DeepSeekTranslationSettings.svelte';
 	import LanguagePicker from '$lib/components/LanguagePicker.svelte';
 
 	type TabId = SettingsTab;
@@ -1181,6 +1183,7 @@
 							<h3 class={LABEL}>{t('settings.sections.lyrics')}</h3>
 							<div class="space-y-3">
 								<EnhancedLyricsSettings />
+								<DeepSeekTranslationSettings />
 								<LyricsSourcesSettings {settings} />
 							</div>
 							<div data-settings-card class="mt-3 {CARD}">
@@ -1405,11 +1408,13 @@
 							<div data-settings-card class={CARD}>
 								{@render row({
 									title: t('settings.about.check_updates'),
-									desc: updateState.available && !updateState.canInstall
-										? `${availableMessage(updateState.available)} ${t('settings.about.update_packaged')}`
-										: updateState.available
-											? availableMessage(updateState.available)
-											: t('settings.about.up_to_date'),
+									desc: LOCAL_FORK_UPDATES_DISABLED
+										? t('settings.about.updates_disabled_fork')
+										: updateState.available && !updateState.canInstall
+											? `${availableMessage(updateState.available)} ${t('settings.about.update_packaged')}`
+											: updateState.available
+												? availableMessage(updateState.available)
+												: t('settings.about.up_to_date'),
 									control: updateButton,
 									below: updateResult && !updateState.available ? updateAlert : undefined
 								})}

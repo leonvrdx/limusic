@@ -3191,6 +3191,87 @@ pub fn lyrics_romanize(mut lyrics: crate::lyrics::Lyrics) -> crate::lyrics::Lyri
     lyrics
 }
 
+// --- personal fork: DeepSeek pt-BR lyric translation ----------------------------------------
+
+/// Whether a DeepSeek key is stored. Only the boolean crosses to the UI; the key never does.
+#[tauri::command]
+pub fn deepseek_key_status(state: St<'_>) -> bool {
+    crate::lyric_translation::key_configured(&state.db)
+}
+
+/// Saves the DeepSeek API key in the backend's settings table (outside `UI_SETTINGS`).
+#[tauri::command]
+pub fn set_deepseek_api_key(state: St<'_>, key: String) -> Result<(), String> {
+    crate::lyric_translation::save_key(&state.db, &key)
+}
+
+#[tauri::command]
+pub fn clear_deepseek_api_key(state: St<'_>) {
+    crate::lyric_translation::clear_key(&state.db);
+}
+
+/// Translates the current lyric to pt-BR, triggered only by the footer button's click. Order:
+/// valid AI cache, then DeepSeek if a key is configured, then the source translation as fallback.
+#[tauri::command]
+pub async fn translate_lyrics(
+    state: St<'_>,
+    video_id: String,
+    title: String,
+    artists: String,
+    album: Option<String>,
+    lines: Vec<crate::lyric_translation::TranslationLineInput>,
+) -> Result<crate::lyric_translation::TranslationOutput, String> {
+    let req = crate::lyric_translation::TranslateRequest {
+        video_id,
+        title,
+        artists,
+        album,
+        lines,
+    };
+    crate::lyric_translation::translate(state.inner(), req).await
+}
+
+/// Mirrors the translation the main lyrics view chose to show (or hides it) for the mini player.
+#[tauri::command]
+pub fn show_lyric_translation(
+    app: tauri::AppHandle,
+    video_id: String,
+    fingerprint: String,
+    origin: String,
+    translations: Vec<crate::lyric_translation::TranslationItem>,
+) {
+    crate::lyric_translation::show_display(
+        &app,
+        crate::lyric_translation::TranslationDisplay {
+            video_id,
+            fingerprint,
+            origin,
+            translations,
+        },
+    );
+}
+
+#[tauri::command]
+pub fn hide_lyric_translation(app: tauri::AppHandle, video_id: String, fingerprint: String) {
+    crate::lyric_translation::hide_display(&app, &video_id, &fingerprint);
+}
+
+/// Song change or lyrics change: nothing stays translated for the next song or lyric version.
+#[tauri::command]
+pub fn reset_lyric_translation_display(app: tauri::AppHandle) {
+    crate::lyric_translation::reset_display(&app);
+}
+
+/// What the mini player should mirror for these exact lines, if the main view is showing a
+/// translation. Read-only: never calls the API.
+#[tauri::command]
+pub fn active_lyric_translation(
+    video_id: String,
+    lines: Vec<crate::lyric_translation::TranslationLineInput>,
+) -> Option<crate::lyric_translation::TranslationDisplay> {
+    crate::lyric_translation::active_for(&video_id, &lines)
+}
+
 /// What Limusic Lyrics offers: `anonymous` gates contributing, `providers` are the identities that
 /// can be linked.
 #[tauri::command]
