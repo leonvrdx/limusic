@@ -41,7 +41,8 @@ pub const EVENT: &str = "lyric-translation";
 
 pub const ERR_NO_LYRICS: &str = "Não há letra para traduzir.";
 pub const ERR_NO_KEY: &str = "Chave do DeepSeek não configurada. Abra Configurações → Letras e salve sua chave para traduzir com IA.";
-pub const ERR_INVALID_RESPONSE: &str = "O DeepSeek devolveu uma resposta inválida. Tente novamente.";
+pub const ERR_INVALID_RESPONSE: &str =
+    "O DeepSeek devolveu uma resposta inválida. Tente novamente.";
 
 pub const SYSTEM_PROMPT: &str = r#"Você é um tradutor profissional de letras de música para português brasileiro (pt-BR).
 
@@ -339,7 +340,8 @@ fn chat_error_message(err: &ChatError) -> String {
     match err {
         ChatError::Timeout => "Tempo esgotado ao falar com o DeepSeek. Tente novamente.".into(),
         ChatError::Network => {
-            "Não foi possível conectar ao DeepSeek. Verifique sua internet e tente novamente.".into()
+            "Não foi possível conectar ao DeepSeek. Verifique sua internet e tente novamente."
+                .into()
         }
         ChatError::Invalid => ERR_INVALID_RESPONSE.into(),
         ChatError::Status(401) | ChatError::Status(403) => {
@@ -384,10 +386,13 @@ async fn call_deepseek(
     if !(200..300).contains(&status) {
         return Err(ChatError::Status(status));
     }
-    let text = response
-        .text()
-        .await
-        .map_err(|e| if e.is_timeout() { ChatError::Timeout } else { ChatError::Network })?;
+    let text = response.text().await.map_err(|e| {
+        if e.is_timeout() {
+            ChatError::Timeout
+        } else {
+            ChatError::Network
+        }
+    })?;
     let value: Value = serde_json::from_str(&text).map_err(|_| ChatError::Invalid)?;
     let choice = value
         .get("choices")
@@ -669,11 +674,8 @@ mod tests {
 
     #[test]
     fn parse_accepts_valid_json_in_any_order_and_ignores_a_fence() {
-        let lines = vec![
-            line("Hello", None, None),
-            line("", None, None),
-            line("World", None, None),
-        ];
+        let lines =
+            vec![line("Hello", None, None), line("", None, None), line("World", None, None)];
         let sent = prompt_lines(&lines);
         let content = r#"{"translations":[{"i":2,"text":"Mundo"},{"i":0,"text":"Olá"}]}"#;
         let items = parse_reply(content, &sent).unwrap();
@@ -695,11 +697,8 @@ mod tests {
 
     #[test]
     fn parse_rejects_missing_extra_duplicate_and_malformed_replies() {
-        let lines = vec![
-            line("Hello", None, None),
-            line("", None, None),
-            line("World", None, None),
-        ];
+        let lines =
+            vec![line("Hello", None, None), line("", None, None), line("World", None, None)];
         let sent = prompt_lines(&lines);
         let bad = [
             // missing index 2
@@ -878,7 +877,9 @@ mod tests {
             .lines()
             .find_map(|l| {
                 let lower = l.to_ascii_lowercase();
-                lower.strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap_or(0))
+                lower
+                    .strip_prefix("content-length:")
+                    .map(|v| v.trim().parse::<usize>().unwrap_or(0))
             })
             .unwrap_or(0);
         while buf.len() < header_end + length {
@@ -970,10 +971,9 @@ mod tests {
         let body = r#"{"error":{"message":"Authentication Fails, Your api key is invalid","type":"authentication_error"}}"#;
         let (url, task) =
             stand_in(vec![Reply { status: 401, body: body.into(), delay: None }]).await;
-        let err =
-            translate_with(&url, "sk-test-not-real", &test_request(), Duration::from_secs(5))
-                .await
-                .unwrap_err();
+        let err = translate_with(&url, "sk-test-not-real", &test_request(), Duration::from_secs(5))
+            .await
+            .unwrap_err();
         assert!(err.contains("recusada"), "{err}");
         assert!(!err.contains("sk-test-not-real"));
         assert!(!err.contains("Authentication Fails"), "raw body must not leak");
@@ -1007,14 +1007,10 @@ mod tests {
             delay: Some(Duration::from_millis(600)),
         }])
         .await;
-        let err = translate_with(
-            &url,
-            "sk-test-not-real",
-            &test_request(),
-            Duration::from_millis(80),
-        )
-        .await
-        .unwrap_err();
+        let err =
+            translate_with(&url, "sk-test-not-real", &test_request(), Duration::from_millis(80))
+                .await
+                .unwrap_err();
         assert!(err.contains("Tempo esgotado"), "{err}");
 
         // Bind then drop a listener so the port refuses connections.
@@ -1033,11 +1029,9 @@ mod tests {
     async fn misaligned_reply_gets_exactly_one_corrective_retry() {
         let good = r#"{"translations":[{"i":0,"text":"Olá"},{"i":2,"text":"Mundo"}]}"#;
         // Missing index 2 on the first answer, valid on the second.
-        let (url, task) = stand_in(vec![
-            ok_reply(r#"{"translations":[{"i":0,"text":"Olá"}]}"#),
-            ok_reply(good),
-        ])
-        .await;
+        let (url, task) =
+            stand_in(vec![ok_reply(r#"{"translations":[{"i":0,"text":"Olá"}]}"#), ok_reply(good)])
+                .await;
         let items =
             translate_with(&url, "sk-test-not-real", &test_request(), Duration::from_secs(5))
                 .await
@@ -1076,10 +1070,13 @@ mod tests {
             line("More", None, Some("Mais")),
         ];
         let items = source_translations(&lines);
-        assert_eq!(items, vec![
-            TranslationItem { i: 1, text: "Olá".into() },
-            TranslationItem { i: 4, text: "Mais".into() }
-        ]);
+        assert_eq!(
+            items,
+            vec![
+                TranslationItem { i: 1, text: "Olá".into() },
+                TranslationItem { i: 4, text: "Mais".into() }
+            ]
+        );
         // Source fallback never invents lines when the provider has no translations.
         assert!(source_translations(&[line("Hello", None, None)]).is_empty());
     }
@@ -1087,11 +1084,8 @@ mod tests {
     #[test]
     fn active_display_is_in_memory_scoped_and_hidden_on_reset() {
         // One test owns the global ACTIVE state; it starts and ends empty.
-        let lines = vec![
-            line("Hello", None, None),
-            line("", None, None),
-            line("World", None, None),
-        ];
+        let lines =
+            vec![line("Hello", None, None), line("", None, None), line("World", None, None)];
         let fp = lyrics_fingerprint(&lines);
         let display = TranslationDisplay {
             video_id: "v-active".into(),

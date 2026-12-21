@@ -3221,13 +3221,7 @@ pub async fn translate_lyrics(
     album: Option<String>,
     lines: Vec<crate::lyric_translation::TranslationLineInput>,
 ) -> Result<crate::lyric_translation::TranslationOutput, String> {
-    let req = crate::lyric_translation::TranslateRequest {
-        video_id,
-        title,
-        artists,
-        album,
-        lines,
-    };
+    let req = crate::lyric_translation::TranslateRequest { video_id, title, artists, album, lines };
     crate::lyric_translation::translate(state.inner(), req).await
 }
 
