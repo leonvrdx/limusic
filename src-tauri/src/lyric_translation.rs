@@ -1013,12 +1013,15 @@ mod tests {
                 .unwrap_err();
         assert!(err.contains("Tempo esgotado"), "{err}");
 
-        // Bind then drop a listener so the port refuses connections.
+        // Bind then drop a listener so the port refuses connections. The generous timeout only
+        // keeps this test from hanging: Windows can take over two seconds to report a refused
+        // loopback connection, and the assertion below still requires the friendly network error
+        // (not a timeout).
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         drop(listener);
         let url = format!("http://{addr}/chat/completions");
-        let err = translate_with(&url, "sk-test-not-real", &test_request(), Duration::from_secs(2))
+        let err = translate_with(&url, "sk-test-not-real", &test_request(), Duration::from_secs(10))
             .await
             .unwrap_err();
         assert!(err.contains("conectar"), "{err}");
